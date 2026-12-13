@@ -150,3 +150,53 @@ void interleaved_hist_kernel(const unsigned char* __restrict__ img,
                                 }
                                 __syncthreads();
                             }
+
+
+__global__
+void aggregated_hist_kernel(const unsigned char* __restrict__ img,
+                            unsigned int* __restrict__ hist,
+                            int size)
+                            {
+                                __shared__ unsigned int private_hist[NUM_BINS];
+                                for (unsigned int b=threadIdx.x; b < NUM_BINS; b+=blockDim.x)
+                                {
+                                    private_hist[b] = 0u;
+                                }
+                                __syncthreads();
+
+                                unsigned int segment = blockIdx.x * blockDim.x * AGGREGATED_COARSE_FACTOR;
+                                if (segment + threadIdx.x * AGGREGATED_COARSE_FACTOR < size)
+                                {
+                                    unsigned char b = img[segment + threadIdx.x * AGGREGATED_COARSE_FACTOR];
+                                    unsigned int val = 1;
+                                    for (unsigned int c = 1; c < AGGREGATED_COARSE_FACTOR; c++)
+                                    {
+                                        unsigned int idx = (c + threadIdx.x * AGGREGATED_COARSE_FACTOR) + segment;
+                                        if (idx < size)
+                                        {
+                                            unsigned char b_next = img[idx];
+                                            if (b_next == b) val++;
+                                            else
+                                            {
+                                                cuda::atomic_ref<unsigned int, cuda::thread_scope_block> bins_ref(private_hist[b]);
+                                                bins_ref.fetch_add(val, cuda::memory_order_relaxed);
+                                                b = b_next;
+                                                val = 1;
+                                            }
+                                        }
+                                    }
+                                    // Before continue load the last val need to add to the private copy
+                                    cuda::atomic_ref<unsigned int, cuda::thread_scope_block> bins_ref(private_hist[b]);
+                                    bins_ref.fetch_add(val, cuda::memory_order_relaxed);
+                                }
+                                __syncthreads();
+
+                                for (unsigned int b = threadIdx.x; b < NUM_BINS; b+=blockDim.x)
+                                {
+                                    if (private_hist[b] > 0)
+                                    {
+                                        cuda::atomic_ref<unsigned int, cuda::thread_scope_device> bins_ref(hist[b]);
+                                        bins_ref.fetch_add(private_hist[b], cuda::memory_order_relaxed);
+                                    }
+                                }
+                            }

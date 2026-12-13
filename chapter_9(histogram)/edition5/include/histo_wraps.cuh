@@ -14,7 +14,8 @@
 bool launch_histo(const cv::Mat& h_img, unsigned int* h_hist = nullptr,
                   int THREADS_PER_BLOCK = 256, 
                   HistoAlgorithm algo_type = HistoAlgorithm::Naive,
-                  bool debug = true);
+                  bool debug = true,
+                  int iters = 0);
 
 
 

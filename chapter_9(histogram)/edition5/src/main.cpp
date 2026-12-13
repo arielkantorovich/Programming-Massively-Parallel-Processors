@@ -31,15 +31,16 @@ static bool parse_algo(const std::string& s, HistoAlgorithm& out)
 
 static void usage(const char* exe)
 {
-    std::cerr << "Usage: " << exe << " <ImagePath> <algo|all> [threadsPerBlock=256] [debug=1]\n"
-              << "  algo: 0|naive  1|privatized  2|contiguous  3|interleaved  (4|aggregated not implemented)\n"
+    std::cerr << "Usage: " << exe << " <ImagePath> <algo|all> [threadsPerBlock=256] [debug=1] [iters=0]\n"
+              << "  algo: 0|naive  1|privatized  2|contiguous  3|interleaved  4|aggregated\n"
               << "  all : run every implemented algorithm\n"
+              << "  iters>0 measures the average kernel time with cudaEvent (after 3 warmup launches)\n"
               << "  debug=1 compares with cv::calcHist and synchronizes after the launch\n";
 }
 
 int main(int argc, char** argv)
 {
-    if (argc < 3 || argc > 5)
+    if (argc < 3 || argc > 6)
     {
         usage(argv[0]);
         return -1;
@@ -61,6 +62,8 @@ int main(int argc, char** argv)
     }
     bool debug = (argc >= 5) ? (atoi(argv[4]) != 0) : true;
 
+    int iters = (argc >= 6) ? atoi(argv[5]) : 0;
+
     unsigned int h_hist[NUM_BINS];
     std::string arg = argv[2];
 
@@ -70,11 +73,12 @@ int main(int argc, char** argv)
         const HistoAlgorithm implemented[] = {HistoAlgorithm::Naive,
                                               HistoAlgorithm::Privatized,
                                               HistoAlgorithm::Contiguous,
-                                              HistoAlgorithm::Interleaved};
+                                              HistoAlgorithm::Interleaved,
+                                              HistoAlgorithm::Aggregated};
         for (HistoAlgorithm a : implemented)
         {
             std::cout << "[" << algo_name(a) << "] ";
-            allOk &= launch_histo(h_img, h_hist, threads, a, debug);
+            allOk &= launch_histo(h_img, h_hist, threads, a, debug, iters);
         }
         return allOk ? 0 : 1;
     }
@@ -88,5 +92,5 @@ int main(int argc, char** argv)
     }
 
     std::cout << "[" << algo_name(algo_type) << "] ";
-    return launch_histo(h_img, h_hist, threads, algo_type, debug) ? 0 : 1;
+    return launch_histo(h_img, h_hist, threads, algo_type, debug, iters) ? 0 : 1;
 }

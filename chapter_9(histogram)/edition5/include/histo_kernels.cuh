@@ -7,8 +7,13 @@
 #ifndef NUM_BINS
 #define NUM_BINS 256
 #endif
+
 #ifndef COARSE_FACTOR
 #define COARSE_FACTOR 4
+#endif
+
+#ifndef AGGREGATED_COARSE_FACTOR
+#define AGGREGATED_COARSE_FACTOR 64
 #endif
 
 enum class HistoAlgorithm {
@@ -41,5 +46,10 @@ void contiguous_hist_kernel(const unsigned char* __restrict__ img,
 
 __global__
 void interleaved_hist_kernel(const unsigned char* __restrict__ img,
+                            unsigned int* __restrict__ hist,
+                            int size);
+
+__global__
+void aggregated_hist_kernel(const unsigned char* __restrict__ img,
                             unsigned int* __restrict__ hist,
                             int size);

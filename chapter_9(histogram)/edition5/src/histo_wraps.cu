@@ -27,6 +27,51 @@ bool CompareHist(const unsigned int* histCUDA, const float* histCV)
 }
 
 
+/** @brief launch the kernel of `algo_type`; the grid depends on how many elements each block covers.
+ *  @return false if the algorithm is not implemented */
+static bool dispatch_kernel(HistoAlgorithm algo_type, const unsigned char* d_img, unsigned int* d_hist,
+                            size_t IMG_SIZE, int THREADS_PER_BLOCK)
+{
+    dim3 NUM_THREADS(THREADS_PER_BLOCK, 1, 1);
+    switch (algo_type)
+    {
+    case HistoAlgorithm::Naive:
+    case HistoAlgorithm::Privatized:
+    {
+        // one element per thread
+        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + NUM_THREADS.x - 1) / NUM_THREADS.x), 1, 1);
+        if (algo_type == HistoAlgorithm::Naive)
+            naive_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        else
+            privat_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        return true;
+    }
+    case HistoAlgorithm::Contiguous:
+    case HistoAlgorithm::Interleaved:
+    {
+        // COARSE_FACTOR elements per thread -> each block covers threads * COARSE_FACTOR elements
+        size_t elemsPerBlock = (size_t)THREADS_PER_BLOCK * COARSE_FACTOR;
+        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + elemsPerBlock - 1) / elemsPerBlock), 1, 1);
+        if (algo_type == HistoAlgorithm::Contiguous)
+            contiguous_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        else
+            interleaved_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        return true;
+    }
+    case HistoAlgorithm::Aggregated:
+    {
+        // AGGREGATED_COARSE_FACTOR elements per thread (contiguous chunks, so runs exist)
+        size_t elems = (size_t)THREADS_PER_BLOCK * AGGREGATED_COARSE_FACTOR;
+        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + elems - 1) / elems), 1, 1);
+        aggregated_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+
 /**
  * @brief cuda launcher: memory management, transfer, kernel launch, optional check vs OpenCV.
  * @param h_img `cv::Mat` image in host, must be `CV_8UC1`
@@ -34,12 +79,14 @@ bool CompareHist(const unsigned int* histCUDA, const float* histCV)
  * @param THREADS_PER_BLOCK threads per block
  * @param algo_type histogram algorithm
  * @param debug compare against cv::calcHist and synchronize after the launch
+ * @param iters if > 0, also time the kernel: 3 warmup launches then the average of `iters` launches
  * @return true on success
  */
 bool launch_histo(const cv::Mat& h_img, unsigned int* h_hist,
                   int THREADS_PER_BLOCK,
                   HistoAlgorithm algo_type,
-                  bool debug)
+                  bool debug,
+                  int iters)
 {
     if (h_img.type() != CV_8UC1)
     {
@@ -66,34 +113,9 @@ bool launch_histo(const cv::Mat& h_img, unsigned int* h_hist,
     // transfer data from host to device
     CUDA_CHECK(cudaMemcpy(d_img, img.data, IMG_BYTES, cudaMemcpyHostToDevice));
 
-    // launch kernel: the grid depends on how many elements each block covers
-    dim3 NUM_THREADS(THREADS_PER_BLOCK, 1, 1);
-    switch (algo_type)
+    // launch kernel
+    if (!dispatch_kernel(algo_type, d_img, d_hist, IMG_SIZE, THREADS_PER_BLOCK))
     {
-    case HistoAlgorithm::Naive:
-    case HistoAlgorithm::Privatized:
-    {
-        // one element per thread
-        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + NUM_THREADS.x - 1) / NUM_THREADS.x), 1, 1);
-        if (algo_type == HistoAlgorithm::Naive)
-            naive_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
-        else
-            privat_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
-        break;
-    }
-    case HistoAlgorithm::Contiguous:
-    case HistoAlgorithm::Interleaved:
-    {
-        // COARSE_FACTOR elements per thread -> each block covers threads * COARSE_FACTOR elements
-        size_t elemsPerBlock = (size_t)THREADS_PER_BLOCK * COARSE_FACTOR;
-        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + elemsPerBlock - 1) / elemsPerBlock), 1, 1);
-        if (algo_type == HistoAlgorithm::Contiguous)
-            contiguous_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
-        else
-            interleaved_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
-        break;
-    }
-    default:
         std::cerr << "Algorithm not implemented yet.\n";
         cudaFree(d_img);
         cudaFree(d_hist);
@@ -103,6 +125,36 @@ bool launch_histo(const cv::Mat& h_img, unsigned int* h_hist,
 
     // transfer results from device to host (this copy also waits for the kernel)
     CUDA_CHECK(cudaMemcpy(out, d_hist, HIST_BYTES, cudaMemcpyDeviceToHost));
+
+    // optional benchmark: warmup, then average kernel time over `iters` launches (cudaEvent)
+    if (iters > 0)
+    {
+        for (int i = 0; i < 3; i++)                       // warmup (module load, clocks, caches)
+            dispatch_kernel(algo_type, d_img, d_hist, IMG_SIZE, THREADS_PER_BLOCK);
+        CUDA_CHECK(cudaDeviceSynchronize());
+
+        cudaEvent_t t0, t1;
+        CUDA_CHECK(cudaEventCreate(&t0));
+        CUDA_CHECK(cudaEventCreate(&t1));
+        float total_ms = 0.f;
+        for (int i = 0; i < iters; i++)
+        {
+            CUDA_CHECK(cudaMemset(d_hist, 0, HIST_BYTES));   // outside the timed region
+            CUDA_CHECK(cudaEventRecord(t0));
+            dispatch_kernel(algo_type, d_img, d_hist, IMG_SIZE, THREADS_PER_BLOCK);
+            CUDA_CHECK(cudaEventRecord(t1));
+            CUDA_CHECK(cudaEventSynchronize(t1));
+            float ms = 0.f;
+            CUDA_CHECK(cudaEventElapsedTime(&ms, t0, t1));
+            total_ms += ms;
+        }
+        CUDA_CHECK(cudaGetLastError());
+        float avg_ms = total_ms / iters;
+        printf("  kernel avg %.4f ms over %d runs (%.2f Gpixel/s)\n",
+               avg_ms, iters, IMG_SIZE / (avg_ms * 1e-3) / 1e9);
+        CUDA_CHECK(cudaEventDestroy(t0));
+        CUDA_CHECK(cudaEventDestroy(t1));
+    }
 
     bool ok = true;
     if (debug)
