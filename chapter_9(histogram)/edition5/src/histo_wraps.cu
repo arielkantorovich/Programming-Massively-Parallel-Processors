@@ -66,13 +66,35 @@ bool launch_histo(const cv::Mat& h_img, unsigned int* h_hist,
     // transfer data from host to device
     CUDA_CHECK(cudaMemcpy(d_img, img.data, IMG_BYTES, cudaMemcpyHostToDevice));
 
-    // launch kernel
+    // launch kernel: the grid depends on how many elements each block covers
     dim3 NUM_THREADS(THREADS_PER_BLOCK, 1, 1);
-    dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + NUM_THREADS.x - 1) / NUM_THREADS.x), 1, 1);
-    if (algo_type == HistoAlgorithm::Naive)
-        naive_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
-    else
-        privat_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+    switch (algo_type)
+    {
+    case HistoAlgorithm::Naive:
+    case HistoAlgorithm::Privatized:
+    {
+        // one element per thread
+        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + NUM_THREADS.x - 1) / NUM_THREADS.x), 1, 1);
+        if (algo_type == HistoAlgorithm::Naive)
+            naive_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        else
+            privat_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        break;
+    }
+    case HistoAlgorithm::Contiguous:
+    {
+        // COARSE_FACTOR elements per thread -> each block covers threads * COARSE_FACTOR elements
+        size_t elemsPerBlock = (size_t)THREADS_PER_BLOCK * COARSE_FACTOR;
+        dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + elemsPerBlock - 1) / elemsPerBlock), 1, 1);
+        contiguous_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        break;
+    }
+    default:
+        std::cerr << "Algorithm not implemented yet.\n";
+        cudaFree(d_img);
+        cudaFree(d_hist);
+        return false;
+    }
     CUDA_CHECK_LAST(debug);
 
     // transfer results from device to host (this copy also waits for the kernel)
