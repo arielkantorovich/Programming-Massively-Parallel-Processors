@@ -1,33 +1,91 @@
 #include "histo_kernels.cuh"
 #include "histo_wraps.cuh"
+#include <string>
 
+static const char* algo_name(HistoAlgorithm a)
+{
+    switch (a)
+    {
+    case HistoAlgorithm::Naive:      return "naive";
+    case HistoAlgorithm::Privatized: return "privatized";
+    case HistoAlgorithm::Contiguous: return "contiguous";
+    case HistoAlgorithm::Interval:   return "interval";
+    case HistoAlgorithm::Aggregated: return "aggregated";
+    }
+    return "unknown";
+}
+
+static bool parse_algo(const std::string& s, HistoAlgorithm& out)
+{
+    for (int i = 0; i <= static_cast<int>(HistoAlgorithm::Aggregated); i++)
+    {
+        HistoAlgorithm a = static_cast<HistoAlgorithm>(i);
+        if (s == algo_name(a) || s == std::to_string(i))
+        {
+            out = a;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void usage(const char* exe)
+{
+    std::cerr << "Usage: " << exe << " <ImagePath> <algo|all> [threadsPerBlock=256] [debug=1]\n"
+              << "  algo: 0|naive  1|privatized  2|contiguous  (3|interval, 4|aggregated not implemented)\n"
+              << "  all : run every implemented algorithm\n"
+              << "  debug=1 compares with cv::calcHist and synchronizes after the launch\n";
+}
 
 int main(int argc, char** argv)
 {
-    if (argc != 3)
+    if (argc < 3 || argc > 5)
     {
-        std::cerr << "Calling must be : ./<exe> <ImagePath> <algoType: 0=Naive 1=Privatized>" << std::endl;
+        usage(argv[0]);
         return -1;
     }
 
     // read image input
-    const char* IMG_PATH = argv[1];
-    cv::Mat h_img = cv::imread(IMG_PATH, cv::IMREAD_GRAYSCALE);
+    cv::Mat h_img = cv::imread(argv[1], cv::IMREAD_GRAYSCALE);
     if (h_img.empty())
     {
         std::cerr << "Img is empty, can be error in image path..." << std::endl;
         return -1;
     }
 
-    int algo = atoi(argv[2]);
-    if (algo < 0 || algo > static_cast<int>(HistoAlgorithm::Aggregated))
+    int threads = (argc >= 4) ? atoi(argv[3]) : 256;
+    if (threads <= 0 || threads > 1024 || threads % 32 != 0)
     {
-        std::cerr << "Unknown algorithm type: " << algo << std::endl;
+        std::cerr << "threadsPerBlock must be a multiple of 32 in [32, 1024]" << std::endl;
         return -1;
     }
-    HistoAlgorithm algo_type = static_cast<HistoAlgorithm>(algo);
+    bool debug = (argc >= 5) ? (atoi(argv[4]) != 0) : true;
 
     unsigned int h_hist[NUM_BINS];
-    bool ok = launch_histo(h_img, h_hist, 256, algo_type, true);
-    return ok ? 0 : 1;
+    std::string arg = argv[2];
+
+    if (arg == "all")
+    {
+        bool allOk = true;
+        const HistoAlgorithm implemented[] = {HistoAlgorithm::Naive,
+                                              HistoAlgorithm::Privatized,
+                                              HistoAlgorithm::Contiguous};
+        for (HistoAlgorithm a : implemented)
+        {
+            std::cout << "[" << algo_name(a) << "] ";
+            allOk &= launch_histo(h_img, h_hist, threads, a, debug);
+        }
+        return allOk ? 0 : 1;
+    }
+
+    HistoAlgorithm algo_type;
+    if (!parse_algo(arg, algo_type))
+    {
+        std::cerr << "Unknown algorithm: " << arg << std::endl;
+        usage(argv[0]);
+        return -1;
+    }
+
+    std::cout << "[" << algo_name(algo_type) << "] ";
+    return launch_histo(h_img, h_hist, threads, algo_type, debug) ? 0 : 1;
 }
