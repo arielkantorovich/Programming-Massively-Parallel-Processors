@@ -130,3 +130,118 @@ void histo_private(const unsigned char* __restrict__ data,
 nvcc -O2 -lineinfo -arch=sm_86 -std=c++17 naive_histo.cu -o histo
 ```
 If `cuda/atomic` is not found, update the CUDA toolkit (it ships with CUDA 11 and later), or check that `-I` does not point to an old include folder. `atomic_ref` needs CUDA 11.6 or newer.
+
+## Building and running the demo
+
+### Project layout
+```
+edition5/
+├── include/   cuda_utils.cuh  histo_kernels.cuh  histo_wraps.cuh
+├── src/       histo_kernels.cu  histo_wraps.cu  main.cpp
+└── Makefile
+```
+
+### Build
+```
+make                                   # default parameters
+make clean && make COARSE_FACTOR=8     # override a kernel parameter
+make clean && make AGGREGATED_COARSE_FACTOR=32
+```
+Parameters passed from the Makefile as `-D` flags:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `NUM_BINS` | 256 | Number of bins. Must stay 256 for 8-bit images (the kernels use the pixel value as the bin index). |
+| `COARSE_FACTOR` | 4 | Elements per thread in the contiguous and interleaved kernels. |
+| `AGGREGATED_COARSE_FACTOR` | 64 | Elements per thread in the aggregated kernel. Needs to be larger so that runs of equal pixels appear. |
+| `ARCH` | sm_86 | GPU architecture (`<cuda/atomic>` needs sm_60 or newer). |
+
+`make` does not detect a changed variable, so run `make clean` before rebuilding with a new value. The OpenCV location is `OPENCV_PREFIX` (default `/usr/local`).
+
+### Usage
+```
+./histo <image> <algo|all> [threadsPerBlock=256] [debug=1] [iters=0]
+```
+
+| Argument | Meaning |
+|---|---|
+| `image` | Path to the image. It is read as grayscale (`CV_8UC1`). |
+| `algo` | `0\|naive`, `1\|privatized`, `2\|contiguous`, `3\|interleaved`, `4\|aggregated`, or `all` to run every algorithm. |
+| `threadsPerBlock` | A multiple of 32 between 32 and 1024. |
+| `debug` | `1` compares the result with `cv::calcHist` and synchronizes after the launch. Use `0` for timing runs. |
+| `iters` | If above 0, also measures the average kernel time with `cudaEvent` (3 warmup launches, then `iters` timed launches). |
+
+The program returns 0 on success and a non-zero value on an error or a mismatch.
+
+### Example commands and expected output
+
+**Correctness check of all algorithms**
+```
+$ ./histo Images/lenna.jpg all
+[naive] The results are correct...
+[privatized] The results are correct...
+[contiguous] The results are correct...
+[interleaved] The results are correct...
+[aggregated] The results are correct...
+```
+
+**One algorithm, 128 threads per block**
+```
+$ ./histo Images/lenna.jpg aggregated 128
+[aggregated] The results are correct...
+```
+
+**Correctness and timing (20 timed runs)**
+```
+$ ./histo Images/lenna.jpg all 256 1 20
+[naive]   kernel avg 0.0260 ms over 20 runs (1.95 Gpixel/s)
+The results are correct...
+[privatized]   kernel avg 0.0115 ms over 20 runs (4.41 Gpixel/s)
+The results are correct...
+...
+```
+The numbers depend on the GPU. `lenna` has only about 260K pixels, so the times are tiny and noisy. Use a large image for comparisons.
+
+**Benchmark only (no OpenCV check), large image**
+```
+./histo big_8000x8000.png all 256 0 50
+```
+
+### Error cases
+```
+$ ./histo Images/lenna.jpg foo
+Unknown algorithm: foo
+Usage: ./histo <ImagePath> <algo|all> [threadsPerBlock=256] [debug=1] [iters=0]
+...                                                   (exit code 255)
+
+$ ./histo Images/lenna.jpg contiguous 100
+threadsPerBlock must be a multiple of 32 in [32, 1024]  (exit code 255)
+
+$ ./histo /nonexistent.jpg all
+Img is empty, can be error in image path...             (exit code 255)
+```
+If a result differs from OpenCV, it prints `Different values histCUDA[i]=... != histCV[i]=...` and exits with 1.
+
+### Reference timings
+Kernel only, 8000x8000 pixels (64M), 256 threads, `./histo <image> all 256 1 50`, measured on the development machine's GPU (not necessarily the same as yours). The order is what matters, not the absolute values.
+
+| Algorithm | Noisy (random pixels) | Flat (large uniform areas) |
+|---|---|---|
+| naive | 20.2 ms | 22.7 ms |
+| privatized | 5.97 ms | 3.84 ms |
+| contiguous | 1.24 ms | 2.40 ms |
+| interleaved | 1.42 ms | 2.57 ms |
+| aggregated | 1.57 ms | 1.26 ms |
+
+What to take from it:
+- Privatization (shared-memory bins) is several times faster than global atomics.
+- Coarsening adds a further gain, because fewer blocks merge into the global histogram.
+- Aggregation pays off only when the data has runs of equal pixels (the flat image). On random data it is slightly slower than plain coarsening.
+- The best algorithm depends on the data, so measure with your own images.
+
+### Profiling
+```
+nsys profile --stats=true ./histo big.png all 256 0 20
+ncu --set full -k aggregated_hist_kernel -c 1 -f -o agg ./histo big.png aggregated 256 0
+```
+Use nsys for timing and ncu to see why a kernel is slow. ncu locks the clocks, so its times are higher than nsys.
