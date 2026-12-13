@@ -9,7 +9,7 @@ static const char* algo_name(HistoAlgorithm a)
     case HistoAlgorithm::Naive:      return "naive";
     case HistoAlgorithm::Privatized: return "privatized";
     case HistoAlgorithm::Contiguous: return "contiguous";
-    case HistoAlgorithm::Interval:   return "interval";
+    case HistoAlgorithm::Interleaved: return "interleaved";
     case HistoAlgorithm::Aggregated: return "aggregated";
     }
     return "unknown";
@@ -32,7 +32,7 @@ static bool parse_algo(const std::string& s, HistoAlgorithm& out)
 static void usage(const char* exe)
 {
     std::cerr << "Usage: " << exe << " <ImagePath> <algo|all> [threadsPerBlock=256] [debug=1]\n"
-              << "  algo: 0|naive  1|privatized  2|contiguous  (3|interval, 4|aggregated not implemented)\n"
+              << "  algo: 0|naive  1|privatized  2|contiguous  3|interleaved  (4|aggregated not implemented)\n"
               << "  all : run every implemented algorithm\n"
               << "  debug=1 compares with cv::calcHist and synchronizes after the launch\n";
 }
@@ -69,7 +69,8 @@ int main(int argc, char** argv)
         bool allOk = true;
         const HistoAlgorithm implemented[] = {HistoAlgorithm::Naive,
                                               HistoAlgorithm::Privatized,
-                                              HistoAlgorithm::Contiguous};
+                                              HistoAlgorithm::Contiguous,
+                                              HistoAlgorithm::Interleaved};
         for (HistoAlgorithm a : implemented)
         {
             std::cout << "[" << algo_name(a) << "] ";

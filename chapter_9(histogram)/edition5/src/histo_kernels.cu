@@ -85,7 +85,7 @@ void contiguous_hist_kernel(const unsigned char* __restrict__ img,
                                 for (unsigned int c = 0; c < COARSE_FACTOR; c++)
                                 {
                                     unsigned int idx = (threadIdx.x * COARSE_FACTOR + c) + segment;
-                                    if (idx < size)
+                                    if (idx < (unsigned int)size)
                                     {
                                        unsigned int b = img[idx];
                                        cuda::atomic_ref<unsigned int, cuda::thread_scope_block> bins_ref(hist_priv[b]);
@@ -104,4 +104,49 @@ void contiguous_hist_kernel(const unsigned char* __restrict__ img,
                                     }
                                 }
                                 __syncthreads();
-                            }                          
+                            }
+                            
+
+                            
+/**
+ * @brief compute kernel coarsing using interelved partioning technique
+ * @param img input image (`ch = 1`)
+ * @param hist histogram 1D array 
+ * @param size height * width
+ */                          
+__global__
+void interleaved_hist_kernel(const unsigned char* __restrict__ img,
+                            unsigned int* __restrict__ hist,
+                            int size)
+                            {
+                                __shared__ unsigned int hist_priv[NUM_BINS];
+                                for (unsigned int b=threadIdx.x; b < NUM_BINS; b+=blockDim.x)
+                                {
+                                    hist_priv[b] = 0u;
+                                }
+                                __syncthreads();
+
+                                unsigned int segment = blockIdx.x * blockDim.x * COARSE_FACTOR;
+                                for (unsigned int c=0; c < COARSE_FACTOR; c++)
+                                {
+                                    unsigned int idx = (threadIdx.x + c * blockDim.x) + segment;
+                                    if (idx < (unsigned int)size)
+                                    {
+                                        unsigned int b = img[idx];
+                                        cuda::atomic_ref<unsigned int, cuda::thread_scope_block> bins_ref(hist_priv[b]);
+                                        bins_ref.fetch_add(1, cuda::memory_order_relaxed);
+                                    }
+                                }
+                                __syncthreads();
+
+                                for (unsigned int b=threadIdx.x; b < NUM_BINS; b+=blockDim.x)
+                                {
+                                    unsigned int val = hist_priv[b];
+                                    if (val > 0)
+                                    {
+                                        cuda::atomic_ref<unsigned int, cuda::thread_scope_device> bins_ref(hist[b]);
+                                        bins_ref.fetch_add(val, cuda::memory_order_relaxed);
+                                    }
+                                }
+                                __syncthreads();
+                            }

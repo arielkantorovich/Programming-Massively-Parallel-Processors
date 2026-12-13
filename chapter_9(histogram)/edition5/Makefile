@@ -1,6 +1,10 @@
 NVCC      := nvcc
 ARCH      := sm_86
-NVCCFLAGS := -O2 -lineinfo -arch=$(ARCH) -std=c++17 -Iinclude -Xptxas -v
+# kernel parameters, override with: make clean && make NUM_BINS=256 COARSE_FACTOR=8
+NUM_BINS      ?= 256
+COARSE_FACTOR ?= 4
+DEFINES    := -DNUM_BINS=$(NUM_BINS) -DCOARSE_FACTOR=$(COARSE_FACTOR)
+NVCCFLAGS := -O2 -lineinfo -arch=$(ARCH) -std=c++17 -Iinclude $(DEFINES) -Xptxas -v
 OPENCV_PREFIX ?= /usr/local
 OPENCV_CFLAGS := -I$(OPENCV_PREFIX)/include/opencv4
 OPENCV_LIBS   := -L$(OPENCV_PREFIX)/lib -Xlinker -rpath=$(OPENCV_PREFIX)/lib \

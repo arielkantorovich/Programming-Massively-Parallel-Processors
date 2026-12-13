@@ -82,11 +82,15 @@ bool launch_histo(const cv::Mat& h_img, unsigned int* h_hist,
         break;
     }
     case HistoAlgorithm::Contiguous:
+    case HistoAlgorithm::Interleaved:
     {
         // COARSE_FACTOR elements per thread -> each block covers threads * COARSE_FACTOR elements
         size_t elemsPerBlock = (size_t)THREADS_PER_BLOCK * COARSE_FACTOR;
         dim3 NUM_BLOCKS((unsigned int)((IMG_SIZE + elemsPerBlock - 1) / elemsPerBlock), 1, 1);
-        contiguous_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        if (algo_type == HistoAlgorithm::Contiguous)
+            contiguous_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
+        else
+            interleaved_hist_kernel<<<NUM_BLOCKS, NUM_THREADS>>>(d_img, d_hist, (int)IMG_SIZE);
         break;
     }
     default:
