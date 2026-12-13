@@ -131,7 +131,7 @@ void gray_hist_aggregate_kernel(const unsigned char* __restrict__ data,
 __host__
 void gray_histogram_main(cv::Mat img, unsigned int** h_hist)
 {
-    if (img.type() != CV_8UC1)
+    if (img.type() != CV_C1)
     {
         printf("Error in gray_histogram_main: type diffrent from CV_8UC1\n");
         return;
