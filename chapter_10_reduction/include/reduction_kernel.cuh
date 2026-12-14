@@ -1,6 +1,22 @@
 #pragma once
 #include <cuda_runtime.h>
 
+
+constexpr unsigned int WARP_SIZE = 32;
+
+/**
+ * @brief sum of a register value across the 32 lanes of a warp (shuffle down).
+ * All 32 lanes must call it. The result is valid in lane 0 only.
+ */
+__device__ __forceinline__
+float warp_reduce_sum(float v)
+{
+    #pragma unroll
+    for (unsigned int offset = WARP_SIZE / 2; offset > 0; offset >>= 1)
+        v += __shfl_down_sync(0xffffffffu, v, offset);
+    return v;
+}
+
 // Single-block reductions: the input must have exactly 2 * blockDim.x elements
 // and blockDim.x must be a power of two. The result is written to *output.
 
@@ -21,3 +37,13 @@ void reduce_div_reduction_sum(float* __restrict__ input, float* __restrict__ out
 template <unsigned int BLOCK_DIM>
 __global__
 void smem_sum_reduction_kernel(const float* __restrict__ input, float* __restrict__ output);
+
+
+/**
+ * @brief shared-memory loop while data crosses warps (stride >= 32), then warp 0 finishes
+ * with warp_reduce_sum (shuffles, no shared memory). BLOCK_DIM >= 64, power of two.
+ */
+template <unsigned int BLOCK_DIM>
+__global__
+void warp_smem_reduction_kernel(const float* __restrict__ input, float* __restrict__ output);
+
