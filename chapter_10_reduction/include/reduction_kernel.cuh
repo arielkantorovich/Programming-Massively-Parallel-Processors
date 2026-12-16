@@ -1,13 +1,17 @@
 #pragma once
 #include <cuda_runtime.h>
 
-
 constexpr unsigned int WARP_SIZE = 32;
 
-
+/**
+ * @brief return warpIdx per Block
+ */
 __device__ __forceinline__
 unsigned int warpIdx() {return threadIdx.x / WARP_SIZE;}
 
+/**
+ * @brief return lane idx per warp
+ */
 __device__ __forceinline__
 unsigned int laneIdx() {return threadIdx.x % WARP_SIZE;}
 /**
@@ -54,6 +58,30 @@ __global__
 void warp_smem_reduction_kernel(const float* __restrict__ input, float* __restrict__ output);
 
 
+/**
+ * @brief two-stage warp reduction (single block). Stage 1: each warp reduces its values with
+ * shuffles. Stage 2: warp 0 reduces the per-warp sums kept in shared memory.
+ * The input must have exactly 2 * BLOCK_DIM elements. BLOCK_DIM must be a power of two, >= 32,
+ * and must equal blockDim.x at launch (grid of 1 block).
+ * @param input device array of 2 * BLOCK_DIM floats
+ * @param output device scalar, overwritten with the sum
+ */
 template <unsigned int BLOCK_DIM>
 __global__
 void twoStage_warp_reduction_kernel(const float* __restrict__ input, float* __restrict__ output);
+
+
+/**
+ * @brief general array sum for any N: each block reduces a segment of 2 * BLOCK_DIM elements
+ * with the two-stage warp technique, then thread 0 of the block adds its result to *output
+ * with one atomicAdd. Elements past N count as 0.
+ * @param input device array of N floats
+ * @param output device scalar. It is accumulated into, so set it to 0 before every launch
+ *        (cudaMemset(d_out, 0, sizeof(float))). The float sum order across blocks varies,
+ *        so the last digits can differ between runs.
+ * @param N number of elements
+ * Launch: blocks = ceil(N / (2 * BLOCK_DIM)), threads = BLOCK_DIM.
+ */
+template <unsigned int BLOCK_DIM>
+__global__
+void segment_warp_reduction_kernel(const float* __restrict__ input, float* __restrict__ output, unsigned int N);
