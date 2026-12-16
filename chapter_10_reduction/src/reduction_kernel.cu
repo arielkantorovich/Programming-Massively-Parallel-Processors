@@ -84,6 +84,29 @@ void warp_smem_reduction_kernel(const float* __restrict__ input, float* __restri
 }
 
 
+template <unsigned int BLOCK_DIM>
+__global__
+void twoStage_warp_reduction_kernel(const float* __restrict__ input, float* __restrict__ output)
+{
+    static_assert((BLOCK_DIM & (BLOCK_DIM - 1)) == 0, "BLOCK_DIM must be a power of two");
+    static_assert(BLOCK_DIM >= WARP_SIZE, "BLOCK_DIM must be at least one warp");
+    constexpr unsigned int NUM_WARPS = BLOCK_DIM / WARP_SIZE;
+    __shared__ float input_s[NUM_WARPS];
+
+    float v = input[threadIdx.x] + input[threadIdx.x + BLOCK_DIM];
+    v = warp_reduce_sum(v);
+    if (laneIdx() == 0)
+        input_s[warpIdx()] = v;
+    __syncthreads();
+    
+    if (warpIdx() == 0)
+    {
+        float v = warp_reduce_sum(input_s[threadIdx.x]);
+        if (threadIdx.x == 0) *output = v;
+    }
+}
+
+
 // Explicit instantiations: a template is compiled only for the values listed here.
 // Other files (main.cpp) see just the declaration in the header and link to these.
 template __global__ void smem_sum_reduction_kernel<64>(const float*, float*);
@@ -97,3 +120,9 @@ template __global__ void warp_smem_reduction_kernel<128>(const float*, float*);
 template __global__ void warp_smem_reduction_kernel<256>(const float*, float*);
 template __global__ void warp_smem_reduction_kernel<512>(const float*, float*);
 template __global__ void warp_smem_reduction_kernel<1024>(const float*, float*);
+
+template __global__ void twoStage_warp_reduction_kernel<64>(const float*, float*);
+template __global__ void twoStage_warp_reduction_kernel<128>(const float*, float*);
+template __global__ void twoStage_warp_reduction_kernel<256>(const float*, float*);
+template __global__ void twoStage_warp_reduction_kernel<512>(const float*, float*);
+template __global__ void twoStage_warp_reduction_kernel<1024>(const float*, float*);

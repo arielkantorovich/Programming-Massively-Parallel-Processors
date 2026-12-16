@@ -4,6 +4,12 @@
 
 constexpr unsigned int WARP_SIZE = 32;
 
+
+__device__ __forceinline__
+unsigned int warpIdx() {return threadIdx.x / WARP_SIZE;}
+
+__device__ __forceinline__
+unsigned int laneIdx() {return threadIdx.x % WARP_SIZE;}
 /**
  * @brief sum of a register value across the 32 lanes of a warp (shuffle down).
  * All 32 lanes must call it. The result is valid in lane 0 only.
@@ -47,3 +53,7 @@ template <unsigned int BLOCK_DIM>
 __global__
 void warp_smem_reduction_kernel(const float* __restrict__ input, float* __restrict__ output);
 
+
+template <unsigned int BLOCK_DIM>
+__global__
+void twoStage_warp_reduction_kernel(const float* __restrict__ input, float* __restrict__ output);
