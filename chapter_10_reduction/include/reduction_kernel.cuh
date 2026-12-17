@@ -2,6 +2,7 @@
 #include <cuda_runtime.h>
 
 constexpr unsigned int WARP_SIZE = 32;
+constexpr unsigned int COARSE_FACTOR = 32;
 
 /**
  * @brief return warpIdx per Block
@@ -85,3 +86,22 @@ void twoStage_warp_reduction_kernel(const float* __restrict__ input, float* __re
 template <unsigned int BLOCK_DIM>
 __global__
 void segment_warp_reduction_kernel(const float* __restrict__ input, float* __restrict__ output, unsigned int N);
+
+
+
+/**
+ * @brief general array sum for any N: each block reduces a segment of 2 * BLOCK_DIM * COARSE_FACTOR elements
+ * with the two-stage warp technique, then thread 0 of the block adds its result to *output
+ * with one atomicAdd. Elements past N count as 0.
+ * @param input device array of N floats
+ * @param output device scalar. It is accumulated into, so set it to 0 before every launch
+ *        (cudaMemset(d_out, 0, sizeof(float))). The float sum order across blocks varies,
+ *        so the last digits can differ between runs.
+ * @param N number of elements
+ * Launch: blocks = ceil(N / (2 * BLOCK_DIM * COARSE_FACTOR)), threads = BLOCK_DIM.
+ */
+template <unsigned int BLOCK_DIM>
+__global__ 
+void coarse_sum_reduction_kernel(const float* __restrict__ input,
+                                float* __restrict__ output, 
+                                unsigned int N);
