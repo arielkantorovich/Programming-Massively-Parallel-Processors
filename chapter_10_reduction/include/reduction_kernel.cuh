@@ -28,6 +28,38 @@ float warp_reduce_sum(float v)
     return v;
 }
 
+/**
+ * @brief max of a register value across the 32 lanes of a warp (shuffle down).
+ * All 32 lanes must call it. The result is valid in lane 0 only.
+ */
+__device__ __forceinline__
+float warp_reduce_max(float v)
+{
+    #pragma unroll
+    for (unsigned int offset = WARP_SIZE / 2; offset > 0; offset >>= 1)
+        v = fmaxf(v, __shfl_down_sync(0xffffffffu, v, offset));
+    return v;
+}
+
+/**
+ * @brief atomic max for floats (CUDA only provides atomicMax for integers).
+ * Compare-and-swap loop on the bit pattern: it only writes while `value` is larger,
+ * so it is correct for negative numbers too. NaN inputs are ignored.
+ */
+__device__ __forceinline__
+float atomicMaxFloat(float* addr, float value)
+{
+    int* a = reinterpret_cast<int*>(addr);
+    int old = *a, assumed;
+    while (value > __int_as_float(old))
+    {
+        assumed = old;
+        old = atomicCAS(a, assumed, __float_as_int(value));
+        if (old == assumed) break;
+    }
+    return __int_as_float(old);
+}
+
 // Single-block reductions: the input must have exactly 2 * blockDim.x elements
 // and blockDim.x must be a power of two. The result is written to *output.
 
@@ -105,3 +137,21 @@ __global__
 void coarse_sum_reduction_kernel(const float* __restrict__ input,
                                 float* __restrict__ output, 
                                 unsigned int N);
+
+
+/**
+ * @brief general array MAX for any N, same structure as coarse_sum_reduction_kernel: each block
+ * reduces a segment of 2 * BLOCK_DIM * COARSE_FACTOR elements (thread-level max in a register,
+ * warp shuffles, per-warp maxima in shared memory), then one atomicMaxFloat per block.
+ * Elements past N count as -INFINITY (the identity of max).
+ * @param input device array of N floats
+ * @param output device scalar. It is updated with a max, so set it to -INFINITY before every
+ *        launch (copy -INFINITY to it; cudaMemset(0) is WRONG for max, it would make 0 the floor).
+ * @param N number of elements (N >= 1)
+ * Launch: blocks = ceil(N / (2 * BLOCK_DIM * COARSE_FACTOR)), threads = BLOCK_DIM.
+ */
+template <unsigned int BLOCK_DIM>
+__global__
+void coarse_max_reduction_kernel(const float* __restrict__ input,
+                                 float* __restrict__ output,
+                                 unsigned int N);

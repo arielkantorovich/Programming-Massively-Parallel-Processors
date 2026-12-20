@@ -168,6 +168,39 @@ void coarse_sum_reduction_kernel(const float* __restrict__ input,
                                 }
 
 
+template <unsigned int BLOCK_DIM>
+__global__
+void coarse_max_reduction_kernel(const float* __restrict__ input,
+                                 float* __restrict__ output,
+                                 unsigned int N)
+{
+    static_assert((BLOCK_DIM & (BLOCK_DIM - 1)) == 0, "BLOCK_DIM must be a power of two");
+    static_assert(BLOCK_DIM >= WARP_SIZE, "BLOCK_DIM must be at least one warp");
+    constexpr unsigned int NUM_WARPS = BLOCK_DIM / WARP_SIZE;
+    __shared__ float warp_max[NUM_WARPS];
+
+    unsigned int segment = 2 * BLOCK_DIM * blockIdx.x * COARSE_FACTOR;
+    unsigned int idx = segment + threadIdx.x;
+    float v = -INFINITY;                       // identity of max
+    for (unsigned int c = 0; c < 2 * COARSE_FACTOR; c++)
+    {
+        unsigned int i = idx + BLOCK_DIM * c;
+        if (i < N) v = fmaxf(v, input[i]);
+    }
+
+    v = warp_reduce_max(v);
+    if (laneIdx() == 0) warp_max[warpIdx()] = v;
+    __syncthreads();
+
+    if (warpIdx() == 0)
+    {
+        float m = (laneIdx() < NUM_WARPS) ? warp_max[laneIdx()] : -INFINITY;
+        m = warp_reduce_max(m);
+        if (threadIdx.x == 0) atomicMaxFloat(output, m);
+    }
+}
+
+
 // Explicit instantiations: a template is compiled only for the values listed here.
 // Other files (main.cpp) see just the declaration in the header and link to these.
 template __global__ void smem_sum_reduction_kernel<64>(const float*, float*);
@@ -201,3 +234,8 @@ template __global__ void coarse_sum_reduction_kernel<256>(const float*, float*, 
 template __global__ void coarse_sum_reduction_kernel<512>(const float*, float*, unsigned int);
 template __global__ void coarse_sum_reduction_kernel<1024>(const float*, float*, unsigned int);
 
+template __global__ void coarse_max_reduction_kernel<64>(const float*, float*, unsigned int);
+template __global__ void coarse_max_reduction_kernel<128>(const float*, float*, unsigned int);
+template __global__ void coarse_max_reduction_kernel<256>(const float*, float*, unsigned int);
+template __global__ void coarse_max_reduction_kernel<512>(const float*, float*, unsigned int);
+template __global__ void coarse_max_reduction_kernel<1024>(const float*, float*, unsigned int);
