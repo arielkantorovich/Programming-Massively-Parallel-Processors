@@ -6,8 +6,10 @@ void mm_tiled_kernel(const float* __restrict__ A, const float* __restrict__ B,
                     unsigned int N, unsigned int K)
                     {
                         // define the starting of the block
-                        unsigned int bRow = blockIdx.x * BM;
-                        unsigned int bCol = blockIdx.x * BN;
+                        // 1D grid: decode the tile row / tile column of this block (row-major over the C tiles)
+                        unsigned int blocksPerRow = (N + BN - 1) / BN;
+                        unsigned int bRow = (blockIdx.x / blocksPerRow) * BM;
+                        unsigned int bCol = (blockIdx.x % blocksPerRow) * BN;
 
                         // Identify the thread - level inside the block
                         unsigned int tilesPerBlock = BN / tN;
@@ -20,13 +22,15 @@ void mm_tiled_kernel(const float* __restrict__ A, const float* __restrict__ B,
                         float C_r[tM][tN];
                         clear(C_r, tM, tN);
 
+                        // shared memory tiles of A (BM x BK) and B (BK x BN)
+                        __shared__ float A_s[BM * BK];
+                        __shared__ float B_s[BN * BK];
+
                         // iterate over input tiles
                         #pragma unroll
                         for (unsigned int tile=0; tile < (K + BK - 1)/BK; tile++)
                         {
                             // Load A and B tiles to shared memory
-                            __shared__ float A_s[BM * BK];
-                            __shared__ float B_s[BN * BK];
                             loadTile(&A[tile * BK + bRow*K], K, M - bRow, K - tile * BK, &A_s[0], BK, BM, BK);
                             loadTile(&B[bCol + tile * BK* N], N, K - tile * BK, N - bCol, &B_s[0], BN, BK, BN);
                             __syncthreads();

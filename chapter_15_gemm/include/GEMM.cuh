@@ -1,9 +1,10 @@
 #pragma once
 #include <cuda_runtime.h>
 
-/** set from the Makefile (-DtN=... -DBN=...)*/
+/** tile parameters, set from the Makefile (-DBM=... -DBN=... -DBK=... -DtM=... -DtN=...).
+ *  Defaults were chosen by a sweep on an RTX 2050 (sm_86, 16 SMs): see README. */
 #ifndef tN
-#define tN 8
+#define tN 4
 #endif
 
 #ifndef tM
@@ -11,17 +12,29 @@
 #endif
 
 #ifndef BM
-#define BM 128
+#define BM 256
 #endif
 
 #ifndef BN
-#define BN 128
+#define BN 64
 #endif
 
 #ifndef BK
-#define BK 8
+#define BK 16
 #endif
 /********************************************* */
+
+/** threads per block: one thread per (tM x tN) cell of the (BM x BN) block tile */
+#define GEMM_THREADS ((BM / tM) * (BN / tN))
+
+// The configuration must satisfy the loadTile requirements (1D block, see loadTile):
+static_assert(BM % tM == 0 && BN % tN == 0, "BM must be a multiple of tM and BN a multiple of tN");
+static_assert(GEMM_THREADS % 32 == 0 && GEMM_THREADS <= 1024, "threads per block must be a multiple of 32, at most 1024");
+static_assert(GEMM_THREADS >= BK && GEMM_THREADS % BK == 0, "threads must be a multiple of BK (A tile load)");
+static_assert(BM % (GEMM_THREADS / BK) == 0, "BM must be a multiple of threads / BK (A tile load)");
+static_assert(GEMM_THREADS >= BN && GEMM_THREADS % BN == 0, "threads must be a multiple of BN (B tile load)");
+static_assert(BK % (GEMM_THREADS / BN) == 0, "BK must be a multiple of threads / BN (B tile load)");
+static_assert((BM * BK + BN * BK) * sizeof(float) <= 48 * 1024, "static shared memory limit is 48 KB");
 
 /**
  * @brief Initialize the output tile array of `C_r` to zeros
@@ -119,10 +132,10 @@ void writeTile(float* __restrict__ c, unsigned int ldc,
                 float C_r[][tN], unsigned int m, unsigned int n)
                 {
                     #pragma unroll
-                    for (unsigned int row=0; row < n; row++)
+                    for (unsigned int row=0; row < m; row++)
                     {
                         #pragma unroll
-                        for (unsigned int col=0; col < m; col++)
+                        for (unsigned int col=0; col < n; col++)
                         {
                             if ((row < maxRow) && (col < maxCol))
                                 c[col + row * ldc] = C_r[row][col];
@@ -135,6 +148,8 @@ void writeTile(float* __restrict__ c, unsigned int ldc,
  * @param A input matrix size `MxK`.
  * @param B input matrix size `KxN`.
  * @param C output matrux size `MxN`. 
+ * Launch: 1D grid of ceil(M/BM) * ceil(N/BN) blocks, 1D block of (BM/tM) * (BN/tN) threads.
+ * Block b computes the C tile at tile-row b / ceil(N/BN) and tile-column b % ceil(N/BN).
  */
 __global__
 void mm_tiled_kernel(const float* __restrict__ A, const float* __restrict__ B,
