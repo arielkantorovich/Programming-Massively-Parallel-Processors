@@ -23,7 +23,7 @@ void mm_tiled_kernel(const float* __restrict__ A, const float* __restrict__ B,
                         clear(C_r, tM, tN);
 
                         // shared memory tiles of A (BM x BK) and B (BK x BN)
-                        __shared__ float A_s[BM * BK];
+                        __shared__ float A_s[BM * (BK+1)]; // the BK+1 is to prevent bank conflict
                         __shared__ float B_s[BN * BK];
 
                         // iterate over input tiles
