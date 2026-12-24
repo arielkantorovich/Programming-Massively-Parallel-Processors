@@ -190,6 +190,143 @@ void writeTile(float* __restrict__ c, unsigned int ldc,
                 }
 
 /**
+ * @brief [15.3 float4 store] like writeTile, but each row of the cell is stored in float4 chunks
+ * (4 consecutive floats with one instruction). Falls back to scalar stores when a chunk crosses the
+ * matrix edge or the address is not 16-byte aligned (N not a multiple of 4).
+ * Requires n to be a multiple of 4.
+ */
+__device__ __forceinline__
+void writeTileVec4(float* __restrict__ c, unsigned int ldc,
+                   unsigned int maxRow, unsigned int maxCol,
+                   float C_r[][tN], unsigned int m, unsigned int n)
+{
+    #pragma unroll
+    for (unsigned int row = 0; row < m; row++)
+    {
+        if (row >= maxRow) continue;
+        #pragma unroll
+        for (unsigned int col = 0; col < n; col += 4)
+        {
+            float* p = &c[col + row * ldc];
+            bool aligned = (reinterpret_cast<size_t>(p) % 16) == 0;
+            if (aligned && col + 3 < maxCol)
+                *reinterpret_cast<float4*>(p) =
+                    make_float4(C_r[row][col], C_r[row][col + 1], C_r[row][col + 2], C_r[row][col + 3]);
+            else
+                for (unsigned int q = 0; q < 4; q++)
+                    if (col + q < maxCol) p[q] = C_r[row][col + q];
+        }
+    }
+}
+
+
+/* ------------------------------------------------------------------------------------------------
+ * [15.5] Coalesced storing of the output tile (Fig. 15.10)
+ *
+ * The thread still computes tM x tN outputs, but instead of one contiguous cell they are split into
+ * 4x4 sub-tiles placed so that neighbouring lanes of a warp own neighbouring 4-column chunks of C.
+ *
+ *  step 1: the block tile (BM x BN) is divided into warp tiles of WM x WN.
+ *  step 2: the 32 lanes of a warp form an 8 x 4 grid (laneRow = lane / 4, laneCol = lane % 4).
+ *  step 3: the warp tile is divided into (tM/4) x (tN/4) quadrants of 32 x 16. In every quadrant each
+ *          lane takes the 4x4 sub-tile at (laneRow * 4, laneCol * 4). Together these sub-tiles are the
+ *          thread's logical tM x tN tile, stored in C_r[tM][tN] as before.
+ *  step 4: mm loads the A and B strips from these positions (cellRow / cellCol), the FMA loop is unchanged.
+ *  step 5: writeTile stores each sub-tile row with one float4. The 4 lanes of a lane-row write
+ *          4 x 16 = 64 contiguous bytes, so one warp store instruction is fully coalesced.
+ * ---------------------------------------------------------------------------------------------- */
+
+// [15.5 step 1] warp tile: 8 lanes x tM rows, 4 lanes x tN columns
+#define WM (8 * tM)
+#define WN (4 * tN)
+#define QUAD_M 32        // quadrant height: 8 lane-rows x 4 rows
+#define QUAD_N 16        // quadrant width : 4 lane-cols x 4 columns
+
+static_assert(tM % 4 == 0 && tN % 4 == 0, "15.5 layout: tM and tN must be multiples of 4");
+static_assert(BM % WM == 0 && BN % WN == 0, "15.5 layout: BM must be a multiple of 8*tM and BN of 4*tN");
+static_assert((BM / WM) * (BN / WN) * 32 == GEMM_THREADS, "15.5 layout: one warp per warp tile");
+
+/**
+ * @brief [15.5 step 3] row (inside the block tile) of register row i (0..tM-1) of this lane.
+ * i / 4 selects the quadrant row, i % 4 the row inside the 4x4 sub-tile.
+ */
+__device__ __forceinline__
+unsigned int cellRow(unsigned int i, unsigned int wRow, unsigned int laneRow)
+{
+    return wRow + (i / 4) * QUAD_M + laneRow * 4 + (i % 4);
+}
+
+/** @brief [15.5 step 3] column (inside the block tile) of register column j (0..tN-1) of this lane. */
+__device__ __forceinline__
+unsigned int cellCol(unsigned int j, unsigned int wCol, unsigned int laneCol)
+{
+    return wCol + (j / 4) * QUAD_N + laneCol * 4 + (j % 4);
+}
+
+/**
+ * @brief [15.5 step 4] register-tiled multiply for the 15.5 layout: same as mm_register, but the A and
+ * B strips are read from the rows / columns of the lane's 4x4 sub-tiles.
+ * @param A_s shared A tile (BM x BK, row stride BK), B_s shared B tile (BK x BN, row stride BN)
+ */
+__device__ __forceinline__
+void mm_register_coalesced(const float* __restrict__ A_s, const float* __restrict__ B_s,
+                           unsigned int wRow, unsigned int wCol,
+                           unsigned int laneRow, unsigned int laneCol, float C[][tN])
+{
+    #pragma unroll
+    for (unsigned int k = 0; k < BK; k++)
+    {
+        float a_reg[tM];
+        #pragma unroll
+        for (unsigned int i = 0; i < tM; i++)
+            a_reg[i] = A_s[cellRow(i, wRow, laneRow) * BK + k];
+
+        float b_reg[tN];
+        #pragma unroll
+        for (unsigned int j = 0; j < tN; j++)
+            b_reg[j] = B_s[k * BN + cellCol(j, wCol, laneCol)];
+
+        #pragma unroll
+        for (unsigned int i = 0; i < tM; i++)
+            #pragma unroll
+            for (unsigned int j = 0; j < tN; j++)
+                C[i][j] += a_reg[i] * b_reg[j];
+    }
+}
+
+/**
+ * @brief [15.5 step 5] store the lane's sub-tiles with float4: one instruction per sub-tile row.
+ * @param C global output matrix (M x N), (bRow, bCol) start of the block tile.
+ * Falls back to scalar stores at the matrix edge or when N is not a multiple of 4.
+ */
+__device__ __forceinline__
+void writeTileCoalesced(float* __restrict__ C, unsigned int M, unsigned int N,
+                        unsigned int bRow, unsigned int bCol,
+                        unsigned int wRow, unsigned int wCol,
+                        unsigned int laneRow, unsigned int laneCol, float C_r[][tN])
+{
+    #pragma unroll
+    for (unsigned int i = 0; i < tM; i++)
+    {
+        unsigned int row = bRow + cellRow(i, wRow, laneRow);
+        if (row >= M) continue;
+        #pragma unroll
+        for (unsigned int j = 0; j < tN; j += 4)            // one 4x4 sub-tile row = one float4
+        {
+            unsigned int col = bCol + cellCol(j, wCol, laneCol);
+            float* p = &C[(size_t)row * N + col];
+            if (N % 4 == 0 && col + 3 < N)
+                *reinterpret_cast<float4*>(p) =
+                    make_float4(C_r[i][j], C_r[i][j + 1], C_r[i][j + 2], C_r[i][j + 3]);
+            else
+                for (unsigned int q = 0; q < 4; q++)
+                    if (col + q < N) p[q] = C_r[i][j + q];
+        }
+    }
+}
+
+
+/**
  * @brief GEMM - general matrix multiplication using large tile technique C = A*B.
  * @param A input matrix size `MxK`.
  * @param B input matrix size `KxN`.
@@ -201,3 +338,12 @@ __global__
 void mm_tiled_kernel(const float* __restrict__ A, const float* __restrict__ B,
                     float* __restrict__ C, unsigned int M,
                     unsigned int N, unsigned int K);
+
+/**
+ * @brief [15.5] same GEMM as mm_tiled_kernel, but with the coalesced thread-tile layout of Fig. 15.10.
+ * Same launch configuration as mm_tiled_kernel.
+ */
+__global__
+void mm_coalesced_kernel(const float* __restrict__ A, const float* __restrict__ B,
+                         float* __restrict__ C, unsigned int M,
+                         unsigned int N, unsigned int K);
