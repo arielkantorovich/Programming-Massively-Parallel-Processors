@@ -36,7 +36,7 @@ void mm_tiled_kernel(const float* __restrict__ A, const float* __restrict__ B,
                             __syncthreads();
 
                             // calculate tile matrix multiplication
-                            mm(tM, tN, BK, &A_s[tRow*BK], BK, &B_s[tCol], BN, C_r);
+                            mm_register(tM, tN, BK, &A_s[tRow*BK], BK, &B_s[tCol], BN, C_r);
                             __syncthreads();
                         }
 

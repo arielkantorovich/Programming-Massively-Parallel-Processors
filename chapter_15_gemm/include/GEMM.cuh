@@ -117,6 +117,52 @@ void mm(unsigned int m, unsigned int n, unsigned int k,
 
 
 /**
+ * @brief matrix tile multiplication using thread level with regesters
+ * reduce shared memory access.
+ * @param (m, n) dimension of thread level (`tMxtN` defualt)
+ * @param k inner dim of thread level (`bK` defualt)
+ * @param (a, b) starting adress of thread level input tiles.
+ * @param (lda, ldb) leading dimension of the tile
+ */
+__device__ __forceinline__
+void mm_register(unsigned int m, unsigned int n, unsigned int k,
+        const float* __restrict__ a, unsigned int lda,
+        const float* __restrict__ b, unsigned int ldb,
+    float C[][tN])
+    {
+        #pragma unroll
+        for (unsigned int i=0; i < k; i++)
+        {
+            // Load strip A to register
+            float a_reg[tM];
+            #pragma unroll
+            for (unsigned int row=0; row < m; row++)
+            {
+                a_reg[row] = a[row*lda + i];
+            }
+
+            // load strip B to register
+            float b_reg[tN];
+            #pragma unroll
+            for (unsigned int col=0; col < n; col++)
+            {
+                b_reg[col] = b[col + i*ldb];
+            }
+
+            // compute strip multiplication
+            #pragma unroll
+            for (unsigned int row=0; row < m; row++)
+            {
+                #pragma unroll
+                for (unsigned int col=0; col < n; col++)
+                {
+                    C[row][col] += a_reg[row] * b_reg[col];
+                }
+            }
+        }
+    }
+
+/**
  * @brief write tile results into the global memory from the registers
  * @param c address of the tile to be sotre in the global memory.
  * @param ldc leading dimension global mem (defualt `N`)
