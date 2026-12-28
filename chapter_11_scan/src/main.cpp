@@ -15,34 +15,43 @@ static void scan_cpu(const float* in, float* out, unsigned int N)
 }
 
 /** @brief fill the input, run the GPU scan, compare with the CPU. Returns true if they match. */
-static bool run_example(unsigned int N, bool ones)
+static bool run_example(ScanAlgo_type algo, unsigned int N, bool ones)
 {
     std::vector<float> in(N), gpu(N), cpu(N);
     for (auto& x : in) x = ones ? 1.0f : (float)(rand() % 10);   // integers: the sums are exact
 
-    if (!prefix_scan(in.data(), gpu.data(), N)) return false;
+    if (!prefix_scan(in.data(), gpu.data(), N, algo)) return false;
     scan_cpu(in.data(), cpu.data(), N);
 
     unsigned int wrong = 0;
     for (unsigned int i = 0; i < N; i++)
         if (gpu[i] != cpu[i]) wrong++;
-    printf("N = %4u  %-6s  last = %7.0f  %s\n", N, ones ? "ones" : "random", gpu[N - 1],
+    printf("%-11s N = %4u  %-6s  last = %7.0f  %s\n", algo == ScanAlgo_type::NAIVE ? "naive" : "double_buff",
+           N, ones ? "ones" : "random", gpu[N - 1],
            wrong ? "WRONG" : "OK");
     return wrong == 0;
 }
 
 int main(int argc, char** argv)
 {
-    printf("Kogge-Stone inclusive scan, one block of SEGSIZE = %d threads\n", SEGSIZE);
+    printf("Kogge-Stone inclusive scan (naive and double buffer), one block of SEGSIZE = %d threads\n", SEGSIZE);
+    const ScanAlgo_type algos[] = {ScanAlgo_type::NAIVE, ScanAlgo_type::DOUBLE_BUFF};
 
-    if (argc == 2)   // ./scan N
-        return run_example(atoi(argv[1]), false) ? 0 : 1;
+    if (argc == 2)   // ./scan N : both kernels on one size
+    {
+        bool ok = true;
+        for (ScanAlgo_type a : algos) ok &= run_example(a, atoi(argv[1]), false);
+        return ok ? 0 : 1;
+    }
 
     // no arguments: several sizes, including N smaller than the block (zero padding)
     const unsigned int sizes[] = {1, 2, 16, 100, 255, SEGSIZE};
     bool ok = true;
-    for (unsigned int N : sizes) ok &= run_example(N, true);
-    for (unsigned int N : sizes) ok &= run_example(N, false);
+    for (ScanAlgo_type a : algos)
+    {
+        for (unsigned int N : sizes) ok &= run_example(a, N, true);
+        for (unsigned int N : sizes) ok &= run_example(a, N, false);
+    }
     printf(ok ? "all OK\n" : "SOME WRONG\n");
     return ok ? 0 : 1;
 }

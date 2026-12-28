@@ -1,7 +1,7 @@
 #include "prefix_scan_wraps.cuh"
 #include <cstdio>
 
-bool prefix_scan(const float* h_in, float* h_out, unsigned int N)
+bool prefix_scan(const float* h_in, float* h_out, unsigned int N, ScanAlgo_type algo)
 {
     if (N == 0 || N > SEGSIZE)
     {
@@ -19,7 +19,15 @@ bool prefix_scan(const float* h_in, float* h_out, unsigned int N)
     CUDA_CHECK(cudaMemcpy(d_in, h_in, bytes, cudaMemcpyHostToDevice));
 
     // one block of SEGSIZE threads: blockDim.x must match the shared array size
-    scan_prefiex_sum<<<1, SEGSIZE>>>(d_in, d_out, N);
+    switch (algo)
+    {
+        case ScanAlgo_type::NAIVE:
+            scan_prefiex_sum<<<1, SEGSIZE>>>(d_in, d_out, N);
+            break;
+        case ScanAlgo_type::DOUBLE_BUFF:
+            doubleBuff_scan_prefiex_sum<<<1, SEGSIZE>>>(d_in, d_out, N);
+            break;
+    }
     CUDA_CHECK_LAST(true);
 
     // device -> host

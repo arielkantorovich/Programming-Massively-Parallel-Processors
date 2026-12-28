@@ -33,6 +33,21 @@ output[idx] = buff_s[threadIdx.x];
 - **Padding:** threads past `N` load `0.0f`, so they don't change the sums.
 - **Work:** about `N * log2(N)` additions, against `N - 1` for a sequential scan. It is fast for one block because it has only `log2(N)` steps, but it is not work-efficient.
 
+## Double-buffer version
+
+`doubleBuff_scan_prefiex_sum` (`src/prefix_scan.cu`) uses two shared arrays. Each step reads only from `inBuff_s` and writes only to `ouBuff_s`, then the two pointers are swapped:
+
+```cpp
+ouBuff_s[t] = (t >= stride) ? inBuff_s[t] + inBuff_s[t - stride] : inBuff_s[t];
+__syncthreads();
+swap(inBuff_s, ouBuff_s);
+```
+
+- No thread writes the buffer that others are reading in the same step, so **one barrier per step** is enough (9 barriers for 256 threads, instead of 16).
+- Threads with `t < stride` must still copy their value, otherwise the other buffer keeps a stale value after the swap.
+- `__shared__` arrays cannot be swapped, so the arrays are `buffA_s` and `buffB_s`, and `inBuff_s` / `ouBuff_s` are pointers to them.
+- It uses twice the shared memory (2 KB for 256 threads).
+
 ### Limits of this version
 
 - **One block only:** `N` must be at most `SEGSIZE` (256 by default), and the kernel runs with `blockDim.x = SEGSIZE`, the size of the shared array.
@@ -44,10 +59,11 @@ output[idx] = buff_s[threadIdx.x];
 #include "prefix_scan_wraps.cuh"
 
 // h_in, h_out: N floats on the host, N <= SEGSIZE
-prefix_scan(h_in, h_out, N);
+prefix_scan(h_in, h_out, N);                               // naive (default)
+prefix_scan(h_in, h_out, N, ScanAlgo_type::DOUBLE_BUFF);   // double buffer
 ```
 
-`prefix_scan` copies the input to the GPU, runs the kernel with one block, copies the result back, and returns `false` if `N` is out of range.
+`prefix_scan` copies the input to the GPU, runs the chosen kernel with one block, copies the result back, and returns `false` if `N` is out of range.
 
 ## Build
 
@@ -66,30 +82,25 @@ make SEGSIZE=1024
 
 ## Run
 
-Without arguments, `./scan` runs several sizes, with all-ones input and with random integers, and compares each with a CPU scan:
+Without arguments, `./scan` runs both kernels on several sizes, with all-ones input and with random integers, and compares each with a CPU scan:
 
 ```
 ./scan
 ```
 
 ```
-Kogge-Stone inclusive scan, one block of SEGSIZE = 256 threads
-N =    1  ones    last =       1  OK
-N =    2  ones    last =       2  OK
-N =   16  ones    last =      16  OK
-N =  100  ones    last =     100  OK
-N =  255  ones    last =     255  OK
-N =  256  ones    last =     256  OK
-N =    1  random  last =       3  OK
-N =    2  random  last =      13  OK
-N =   16  random  last =      66  OK
-N =  100  random  last =     459  OK
-N =  255  random  last =    1177  OK
-N =  256  random  last =    1190  OK
+Kogge-Stone inclusive scan (naive and double buffer), one block of SEGSIZE = 256 threads
+naive       N =    1  ones    last =       1  OK
+naive       N =    2  ones    last =       2  OK
+...
+naive       N =  256  random  last =    1190  OK
+double_buff N =    1  ones    last =       1  OK
+...
+double_buff N =  256  random  last =    1110  OK
 all OK
 ```
 
-With one number, it runs that size with random input:
+With one number, it runs both kernels on that size with random input:
 
 ```
 ./scan 200
@@ -109,8 +120,8 @@ prefix_scan: N must be in [1, 256] (single block), got 300
 
 ## Files
 
-- `include/prefix_scan.cuh`, `src/prefix_scan.cu`: the `scan_prefiex_sum` kernel and `SEGSIZE`.
-- `include/prefix_scan_wraps.cuh`, `src/prefix_scan_wraps.cu`: `prefix_scan(h_in, h_out, N)`.
+- `include/prefix_scan.cuh`, `src/prefix_scan.cu`: the `scan_prefiex_sum` and `doubleBuff_scan_prefiex_sum` kernels and `SEGSIZE`.
+- `include/prefix_scan_wraps.cuh`, `src/prefix_scan_wraps.cu`: `prefix_scan(h_in, h_out, N, algo)` and the `ScanAlgo_type` enum.
 - `include/cuda_utils.cuh`: `CUDA_CHECK`.
 - `src/main.cpp`: the examples and the CPU check.
 - `aux/prefiex_scan_diagram.png`: the Kogge-Stone figure.
