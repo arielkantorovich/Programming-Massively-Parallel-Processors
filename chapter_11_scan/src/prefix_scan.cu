@@ -59,3 +59,14 @@ void doubleBuff_scan_prefiex_sum(const float* __restrict__ input,
                                         output[idx] = inBuff_s[threadIdx.x];
                                     }
                                 }
+
+
+__global__
+void scan_prefx_sum_warp(const float* __restrict__ input,
+                                float* __restrict__ output, unsigned int N)
+                                {
+                                    unsigned int idx = threadIdx.x + blockDim.x * blockIdx.x;
+                                    float val = (idx < N) ? input[idx] : 0.0f;
+                                    val = blockScan(val);
+                                    if (idx < N) output[idx] = val;
+                                }

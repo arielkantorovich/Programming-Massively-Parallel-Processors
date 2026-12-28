@@ -14,6 +14,18 @@ static void scan_cpu(const float* in, float* out, unsigned int N)
     }
 }
 
+/** @brief printable name of a scan algorithm */
+static const char* algo_name(ScanAlgo_type algo)
+{
+    switch (algo)
+    {
+        case ScanAlgo_type::NAIVE:       return "naive";
+        case ScanAlgo_type::DOUBLE_BUFF: return "double_buff";
+        case ScanAlgo_type::WARP_SCAN:   return "warp_scan";
+    }
+    return "unknown";
+}
+
 /** @brief fill the input, run the GPU scan, compare with the CPU. Returns true if they match. */
 static bool run_example(ScanAlgo_type algo, unsigned int N, bool ones)
 {
@@ -26,7 +38,7 @@ static bool run_example(ScanAlgo_type algo, unsigned int N, bool ones)
     unsigned int wrong = 0;
     for (unsigned int i = 0; i < N; i++)
         if (gpu[i] != cpu[i]) wrong++;
-    printf("%-11s N = %4u  %-6s  last = %7.0f  %s\n", algo == ScanAlgo_type::NAIVE ? "naive" : "double_buff",
+    printf("%-11s N = %4u  %-6s  last = %7.0f  %s\n", algo_name(algo),
            N, ones ? "ones" : "random", gpu[N - 1],
            wrong ? "WRONG" : "OK");
     return wrong == 0;
@@ -34,8 +46,8 @@ static bool run_example(ScanAlgo_type algo, unsigned int N, bool ones)
 
 int main(int argc, char** argv)
 {
-    printf("Kogge-Stone inclusive scan (naive and double buffer), one block of SEGSIZE = %d threads\n", SEGSIZE);
-    const ScanAlgo_type algos[] = {ScanAlgo_type::NAIVE, ScanAlgo_type::DOUBLE_BUFF};
+    printf("Kogge-Stone inclusive scan (naive, double buffer, warp scan), one block of SEGSIZE = %d threads\n", SEGSIZE);
+    const ScanAlgo_type algos[] = {ScanAlgo_type::NAIVE, ScanAlgo_type::DOUBLE_BUFF, ScanAlgo_type::WARP_SCAN};
 
     if (argc == 2)   // ./scan N : both kernels on one size
     {

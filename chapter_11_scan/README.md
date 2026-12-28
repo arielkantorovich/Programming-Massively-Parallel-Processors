@@ -48,6 +48,24 @@ swap(inBuff_s, ouBuff_s);
 - `__shared__` arrays cannot be swapped, so the arrays are `buffA_s` and `buffB_s`, and `inBuff_s` / `ouBuff_s` are pointers to them.
 - It uses twice the shared memory (2 KB for 256 threads).
 
+## Warp-scan version
+
+`scan_prefx_sum_warp` (`src/prefix_scan.cu`) uses warp shuffles, with the helpers `warpScan` and `blockScan` in `include/prefix_scan.cuh`:
+
+1. **`warpScan`**: each warp scans its 32 values in registers with `__shfl_up_sync` (stride 1, 2, 4, 8, 16). No shared memory and no barrier inside the warp.
+2. **`blockScan`**: lane 31 of each warp (the warp total) writes to `warpSumBuff[warp]`, then `__syncthreads()`.
+3. Warp 0 scans the `NUM_WARPS` warp totals with `warpScan`, then `__syncthreads()`.
+4. Each warp `w > 0` adds `warpSumBuff[w - 1]`, the sum of all earlier warps.
+
+- Only **2 barriers** for the whole block (16 for the naive version, 9 for the double buffer), and only `NUM_WARPS` floats of shared memory.
+- **Every thread must call `blockScan`**, including threads with `idx >= N`: it contains `__syncthreads()` and full-warp shuffles (mask `0xffffffff`), which need all threads of the block and all 32 lanes of the warp. Only the load and the store check `N`:
+
+  ```cpp
+  float val = (idx < N) ? input[idx] : 0.0f;
+  val = blockScan(val);
+  if (idx < N) output[idx] = val;
+  ```
+
 ### Limits of this version
 
 - **One block only:** `N` must be at most `SEGSIZE` (256 by default), and the kernel runs with `blockDim.x = SEGSIZE`, the size of the shared array.
@@ -61,6 +79,7 @@ swap(inBuff_s, ouBuff_s);
 // h_in, h_out: N floats on the host, N <= SEGSIZE
 prefix_scan(h_in, h_out, N);                               // naive (default)
 prefix_scan(h_in, h_out, N, ScanAlgo_type::DOUBLE_BUFF);   // double buffer
+prefix_scan(h_in, h_out, N, ScanAlgo_type::WARP_SCAN);     // warp shuffles
 ```
 
 `prefix_scan` copies the input to the GPU, runs the chosen kernel with one block, copies the result back, and returns `false` if `N` is out of range.
@@ -82,14 +101,14 @@ make SEGSIZE=1024
 
 ## Run
 
-Without arguments, `./scan` runs both kernels on several sizes, with all-ones input and with random integers, and compares each with a CPU scan:
+Without arguments, `./scan` runs the three kernels on several sizes, with all-ones input and with random integers, and compares each with a CPU scan:
 
 ```
 ./scan
 ```
 
 ```
-Kogge-Stone inclusive scan (naive and double buffer), one block of SEGSIZE = 256 threads
+Kogge-Stone inclusive scan (naive, double buffer, warp scan), one block of SEGSIZE = 256 threads
 naive       N =    1  ones    last =       1  OK
 naive       N =    2  ones    last =       2  OK
 ...
@@ -97,10 +116,13 @@ naive       N =  256  random  last =    1190  OK
 double_buff N =    1  ones    last =       1  OK
 ...
 double_buff N =  256  random  last =    1110  OK
+warp_scan   N =    1  ones    last =       1  OK
+...
+warp_scan   N =  256  random  last =    1075  OK
 all OK
 ```
 
-With one number, it runs both kernels on that size with random input:
+With one number, it runs the three kernels on that size with random input:
 
 ```
 ./scan 200
@@ -120,7 +142,7 @@ prefix_scan: N must be in [1, 256] (single block), got 300
 
 ## Files
 
-- `include/prefix_scan.cuh`, `src/prefix_scan.cu`: the `scan_prefiex_sum` and `doubleBuff_scan_prefiex_sum` kernels and `SEGSIZE`.
+- `include/prefix_scan.cuh`, `src/prefix_scan.cu`: the `scan_prefiex_sum`, `doubleBuff_scan_prefiex_sum` and `scan_prefx_sum_warp` kernels, the `warpScan` / `blockScan` helpers and `SEGSIZE`.
 - `include/prefix_scan_wraps.cuh`, `src/prefix_scan_wraps.cu`: `prefix_scan(h_in, h_out, N, algo)` and the `ScanAlgo_type` enum.
 - `include/cuda_utils.cuh`: `CUDA_CHECK`.
 - `src/main.cpp`: the examples and the CPU check.

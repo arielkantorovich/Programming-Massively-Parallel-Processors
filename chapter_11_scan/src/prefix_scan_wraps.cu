@@ -27,6 +27,9 @@ bool prefix_scan(const float* h_in, float* h_out, unsigned int N, ScanAlgo_type 
         case ScanAlgo_type::DOUBLE_BUFF:
             doubleBuff_scan_prefiex_sum<<<1, SEGSIZE>>>(d_in, d_out, N);
             break;
+        case ScanAlgo_type::WARP_SCAN:
+            scan_prefx_sum_warp<<<1, SEGSIZE>>>(d_in, d_out, N);
+            break;
     }
     CUDA_CHECK_LAST(true);
 

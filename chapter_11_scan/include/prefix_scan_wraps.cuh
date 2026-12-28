@@ -8,7 +8,8 @@
 enum class ScanAlgo_type
 {
     NAIVE,
-    DOUBLE_BUFF
+    DOUBLE_BUFF,
+    WARP_SCAN
 };
 
 /**
@@ -18,7 +19,8 @@ enum class ScanAlgo_type
  * @param h_in  input array of N floats (host)
  * @param h_out output array of N floats (host, allocated by the caller)
  * @param N     number of elements, 1 <= N <= SEGSIZE (single block)
- * @param algo  NAIVE (scan_prefiex_sum) or DOUBLE_BUFF (doubleBuff_scan_prefiex_sum), default NAIVE
+ * @param algo  NAIVE (scan_prefiex_sum), DOUBLE_BUFF (doubleBuff_scan_prefiex_sum) or
+ *              WARP_SCAN (scan_prefx_sum_warp), default NAIVE
  * @return false if N is out of range (nothing is run)
  */
 bool prefix_scan(const float* h_in, float* h_out, unsigned int N, ScanAlgo_type algo = ScanAlgo_type::NAIVE);
