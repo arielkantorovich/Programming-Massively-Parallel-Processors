@@ -1,0 +1,66 @@
+#include "resize_wrap.cuh"
+
+
+cv::Mat resize_warp(cv::Mat src, int dstW, int dstH, ResAlgo_type algo)
+{
+    if (src.empty() || dstW <= 0 || dstH <= 0 ||
+    (src.type() != CV_8UC1 && src.type() != CV_8UC3))
+    {
+        std::cerr << "Error: need a CV_8UC1/CV_8UC3 image and a positive output size\n";
+        return cv::Mat();
+    }
+    if (algo != ResAlgo_type::NEAREST)
+    {
+        std::cerr << "Error: this resize algorithm is not implemented yet\n";
+        return cv::Mat();
+    }
+
+    // get src parameters
+    int srcW = src.cols,    srcH = src.rows,   channels = src.channels();
+    float Sx = (float)srcW / dstW,      Sy = (float)srcH / dstH;
+    size_t srcWidthBytes = (size_t)srcW * channels * sizeof(unsigned char);
+    size_t dstWidthBytes = (size_t)dstW * channels * sizeof(unsigned char);
+
+
+    // allocate device memory
+    unsigned char *d_src, *d_dst;
+    size_t src_pitch, dst_pitch;
+
+    CUDA_CHECK(cudaMallocPitch((void**)&d_src, &src_pitch, srcWidthBytes, srcH));
+    CUDA_CHECK(cudaMallocPitch((void**)&d_dst, &dst_pitch, dstWidthBytes, dstH));
+
+    // transfer data host to device
+    CUDA_CHECK(cudaMemcpy2D(d_src, src_pitch, 
+                            src.data, src.step, 
+                            srcWidthBytes, srcH, 
+                            cudaMemcpyHostToDevice));
+
+    // define block and launch kernel
+    dim3 BLOCK(16, 16);
+    dim3 GRID(((dstW + BLOCK.x - 1) / BLOCK.x), ((dstH + BLOCK.y - 1) / BLOCK.y));
+
+    switch (algo)
+    {
+    case ResAlgo_type::NEAREST: nearest_kernel<<< GRID, BLOCK >>> (d_src, src_pitch, d_dst, dst_pitch,
+                                                                    dstW, dstH, srcW, srcH,
+                                                                    channels, Sx, Sy);  
+                                break;
+    default:                    break;   // LINEAR, BICUBIC: rejected above until implemented
+    }
+
+    CUDA_CHECK_LAST(true);   // also catches launch errors
+
+
+    // transfer results from device to host
+    cv::Mat dst(dstH, dstW, src.type());
+    CUDA_CHECK(cudaMemcpy2D(dst.data, dst.step, 
+                            d_dst, dst_pitch, 
+                            dstWidthBytes, dstH, 
+                            cudaMemcpyDeviceToHost));
+
+    // free gpu memory
+    CUDA_CHECK(cudaFree(d_dst));
+    CUDA_CHECK(cudaFree(d_src));
+
+    return dst;
+}
