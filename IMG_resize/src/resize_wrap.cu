@@ -35,16 +35,21 @@ cv::Mat resize_warp(cv::Mat src, int dstW, int dstH, ResAlgo_type algo)
                             srcWidthBytes, srcH, 
                             cudaMemcpyHostToDevice));
 
-    // define block and launch kernel
-    dim3 BLOCK(16, 16);
-    dim3 GRID(((dstW + BLOCK.x - 1) / BLOCK.x), ((dstH + BLOCK.y - 1) / BLOCK.y));
+    // define block and launch kernel number of bytes per row not pixel
+    dim3 BLOCK(32, 8); // change from 16x16 for sectors memory L1/2 DRAM.
+    int groupsPerRow = (dstW * channels + BYTES_PER_THREAD - 1) / BYTES_PER_THREAD;
+    dim3 GRID((groupsPerRow + BLOCK.x - 1) / BLOCK.x, (dstH + BLOCK.y - 1) / BLOCK.y);
 
     switch (algo)
     {
-    case ResAlgo_type::NEAREST: nearest_kernel<<< GRID, BLOCK >>> (d_src, src_pitch, d_dst, dst_pitch,
-                                                                    dstW, dstH, srcW, srcH,
-                                                                    channels, Sx, Sy);  
-                                break;
+    case ResAlgo_type::NEAREST:
+        if (channels == 3)
+            nearest_kernel<3><<<GRID, BLOCK>>>(d_src, src_pitch, d_dst, dst_pitch,
+                                               dstW, dstH, srcW, srcH, Sx, Sy);
+        else
+            nearest_kernel<1><<<GRID, BLOCK>>>(d_src, src_pitch, d_dst, dst_pitch,
+                                               dstW, dstH, srcW, srcH, Sx, Sy);
+        break;
     default:                    break;   // LINEAR, BICUBIC: rejected above until implemented
     }
 
