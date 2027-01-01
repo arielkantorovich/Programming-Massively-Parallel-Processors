@@ -1,18 +1,20 @@
 #include "resize_wrap.cuh"
 
 
-cv::Mat resize_warp(cv::Mat src, int dstW, int dstH, ResAlgo_type algo)
+bool resize_warp(const cv::Mat& src, cv::Mat &dst, ResAlgo_type algo)
 {
-    if (src.empty() || dstW <= 0 || dstH <= 0 ||
+    int dstW = dst.cols,    dstH = dst.rows;
+
+    if (src.empty() || dst.empty() || dst.type() != src.type() ||
     (src.type() != CV_8UC1 && src.type() != CV_8UC3))
     {
         std::cerr << "Error: need a CV_8UC1/CV_8UC3 image and a positive output size\n";
-        return cv::Mat();
+        return false;
     }
     if (algo != ResAlgo_type::NEAREST)
     {
         std::cerr << "Error: this resize algorithm is not implemented yet\n";
-        return cv::Mat();
+        return false;
     }
 
     // get src parameters
@@ -57,7 +59,6 @@ cv::Mat resize_warp(cv::Mat src, int dstW, int dstH, ResAlgo_type algo)
 
 
     // transfer results from device to host
-    cv::Mat dst(dstH, dstW, src.type());
     CUDA_CHECK(cudaMemcpy2D(dst.data, dst.step, 
                             d_dst, dst_pitch, 
                             dstWidthBytes, dstH, 
@@ -67,5 +68,5 @@ cv::Mat resize_warp(cv::Mat src, int dstW, int dstH, ResAlgo_type algo)
     CUDA_CHECK(cudaFree(d_dst));
     CUDA_CHECK(cudaFree(d_src));
 
-    return dst;
+    return true;
 }
